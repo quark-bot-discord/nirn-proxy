@@ -347,6 +347,22 @@ func return401(item *QueueItem) {
 	item.doneChan <- nil
 }
 
+// isWebhookTokenRoute reports whether a request path is authenticated by a
+// webhook token in the path, /api[/vN]/webhooks/{id}/{token}[/...]: interaction
+// replies and follow-ups, and executing or editing through a webhook. Discord
+// answers 401 there when that token is wrong or expired, whatever the
+// Authorization header holds.
+func isWebhookTokenRoute(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) > 0 && parts[0] == "api" {
+		parts = parts[1:]
+	}
+	if len(parts) > 0 && len(parts[0]) > 1 && parts[0][0] == 'v' && strings.Trim(parts[0][1:], "0123456789") == "" {
+		parts = parts[1:]
+	}
+	return len(parts) >= 3 && parts[0] == "webhooks" && parts[1] != "" && parts[2] != ""
+}
+
 func isInteraction(url string) bool {
 	parts := strings.Split(strings.SplitN(url, "?", 1)[0], "/")
 	for _, p := range parts {
@@ -542,7 +558,10 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			ret404 = true
 		}
 
-		if resp.StatusCode == 401 && !isInteraction(item.Req.URL.String()) && q.queueType != NoAuth {
+		// A 401 on a webhook-token route (an interaction reply or a webhook) is
+		// about that webhook token, never the bot token in Authorization: it must
+		// not lock the bot's queue.
+		if resp.StatusCode == 401 && !isInteraction(item.Req.URL.String()) && !isWebhookTokenRoute(item.Req.URL.Path) && q.queueType != NoAuth {
 			// Permanently lock this queue
 			logger.WithFields(logrus.Fields{
 				"bucket":     path,
