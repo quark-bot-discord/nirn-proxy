@@ -46,8 +46,13 @@ type RequestQueue struct {
 	user           *BotUserResponse
 	identifier     string
 	isTokenInvalid *int64
-	botLimit       uint
-	queueType      QueueType
+	// bearerLockUntil is the unix-nano time until which a Bearer queue answers
+	// 401 without calling Discord after a 401. Bearer tokens are per-user OAuth
+	// tokens that can fail transiently or recover (refresh races), so unlike a
+	// bot token they are never locked permanently.
+	bearerLockUntil int64
+	botLimit        uint
+	queueType       QueueType
 	// takeGlobal waits for a global token immediately before the request is
 	// sent. Nil means no global limit (NoAuth). Set by the QueueManager.
 	takeGlobal func(ctx context.Context, item *QueueItem) error
@@ -482,6 +487,11 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			continue
 		}
 
+		if q.queueType == Bearer && time.Now().UnixNano() < atomic.LoadInt64(&q.bearerLockUntil) {
+			return401(item)
+			continue
+		}
+
 		if !q.readyToSend(item) {
 			continue
 		}
@@ -562,17 +572,33 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 		// about that webhook token, never the bot token in Authorization: it must
 		// not lock the bot's queue.
 		if resp.StatusCode == 401 && !isInteraction(item.Req.URL.String()) && !isWebhookTokenRoute(item.Req.URL.Path) && q.queueType != NoAuth {
-			// Permanently lock this queue
-			logger.WithFields(logrus.Fields{
-				"bucket":     path,
-				"route":      item.Req.URL.String(),
-				"method":     item.Req.Method,
-				"identifier": q.identifier,
-				"status":     resp.StatusCode,
-			}).Error("Received 401 during normal operation, assuming token is invalidated, locking bucket permanently")
+			if q.queueType == Bearer {
+				// A user's OAuth token: only damp a flood briefly, never lock for good.
+				lock := time.Duration(EnvGetInt("BEARER_401_LOCK_SECONDS", 10)) * time.Second
+				logger.WithFields(logrus.Fields{
+					"bucket":     path,
+					"route":      item.Req.URL.String(),
+					"method":     item.Req.Method,
+					"identifier": q.identifier,
+					"status":     resp.StatusCode,
+					"lock":       lock.String(),
+				}).Warn("Received 401 on a bearer queue, short-locking it")
+				if lock > 0 && EnvGet("DISABLE_401_LOCK", "false") != "true" {
+					atomic.StoreInt64(&q.bearerLockUntil, time.Now().Add(lock).UnixNano())
+				}
+			} else {
+				// Permanently lock this queue
+				logger.WithFields(logrus.Fields{
+					"bucket":     path,
+					"route":      item.Req.URL.String(),
+					"method":     item.Req.Method,
+					"identifier": q.identifier,
+					"status":     resp.StatusCode,
+				}).Error("Received 401 during normal operation, assuming token is invalidated, locking bucket permanently")
 
-			if EnvGet("DISABLE_401_LOCK", "false") != "true" {
-				atomic.StoreInt64(q.isTokenInvalid, 999)
+				if EnvGet("DISABLE_401_LOCK", "false") != "true" {
+					atomic.StoreInt64(q.isTokenInvalid, 999)
+				}
 			}
 		}
 

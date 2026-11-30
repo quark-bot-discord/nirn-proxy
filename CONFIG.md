@@ -109,4 +109,7 @@ Optional. All `x-quark-*` headers are removed before a request is forwarded to D
 Collection of env vars that may be removed at any time, mainly used for Discord introducing new behaviour on their edge api versions
 
 ##### DISABLE_401_LOCK
-The proxy locks its queue permanently in case a 401 is encountered during normal operation. This env disables this mechanism but not the logging for it.
+The proxy locks its queue permanently in case a 401 is encountered during normal operation. This env disables this mechanism but not the logging for it. Bearer (OAuth user token) queues are never locked permanently; see `BEARER_401_LOCK_SECONDS`.
+
+##### BEARER_401_LOCK_SECONDS
+Default `10`. After a 401 on a Bearer queue the proxy answers 401 itself for this many seconds without calling Discord, so a dead user token cannot flood Discord, then forwards requests again. `0` never locks.
