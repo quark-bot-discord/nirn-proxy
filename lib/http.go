@@ -1,6 +1,7 @@
 package lib
 
 import (
+	"bytes"
 	"io/ioutil"
 	"net/http"
 	"strings"
@@ -26,6 +27,9 @@ func CopyResponseToResponseWriter(resp *http.Response, respWriter *http.Response
 		_, _ = writer.Write([]byte(err.Error()))
 		return err
 	}
+	// Leave the body readable for the queue, which checks a webhook 404's
+	// error code before failing fast (see isUnknownWebhookBody).
+	resp.Body = ioutil.NopCloser(bytes.NewReader(body))
 
 	copyHeader(writer.Header(), resp.Header)
 	writer.WriteHeader(resp.StatusCode)
