@@ -2,6 +2,8 @@ package lib
 
 import (
 	"context"
+	"encoding/json"
+	"io/ioutil"
 	"errors"
 	"github.com/Clever/leakybucket"
 	"github.com/Clever/leakybucket/memory"
@@ -327,6 +329,22 @@ func parseHeaders(headers *http.Header, preferRetryAfter bool) (int64, int64, ti
 	return limitParsed, remainingParsed, reset, isGlobal, nil
 }
 
+// isUnknownWebhookBody reports whether a Discord response says 10015 Unknown
+// Webhook. The body was buffered by CopyResponseToResponseWriter.
+func isUnknownWebhookBody(resp *http.Response) bool {
+	if resp == nil || resp.Body == nil {
+		return false
+	}
+	body, err := ioutil.ReadAll(resp.Body)
+	if err != nil {
+		return false
+	}
+	var parsed struct {
+		Code int `json:"code"`
+	}
+	return json.Unmarshal(body, &parsed) == nil && parsed.Code == 10015
+}
+
 func return404webhook(item *QueueItem) {
 	res := *item.Res
 	res.WriteHeader(404)
@@ -559,7 +577,12 @@ func (q *RequestQueue) subscribe(ch *QueueChannel, path string, pathHash uint64)
 			}).Warn("Unexpected 429")
 		}
 
-		if resp.StatusCode == 404 && strings.HasPrefix(path, "/webhooks/") && !isInteraction(item.Req.URL.String()) {
+		// Only Discord's own 10015 means the webhook is gone. Any other 404 here
+		// (10003 Unknown Channel for a deleted thread in thread_id, 10008
+		// Unknown Message) is about that one request: failing fast on it made
+		// every later send on a shared webhook answer a made-up 10015, and
+		// webhook-2 then unset a webhook that still existed.
+		if resp.StatusCode == 404 && strings.HasPrefix(path, "/webhooks/") && !isInteraction(item.Req.URL.String()) && isUnknownWebhookBody(resp) {
 			logger.WithFields(logrus.Fields{
 				"bucket": path,
 				"route":  item.Req.URL.String(),
