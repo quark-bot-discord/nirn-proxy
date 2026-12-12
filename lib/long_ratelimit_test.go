@@ -124,3 +124,25 @@ func TestShortLimitStillQueues(t *testing.T) {
 		t.Fatalf("Discord called %d times, want 2", c)
 	}
 }
+
+// One guild's channel listing using up the shared listing bucket must not
+// hold up another guild's new channel (tickets failing on 12 Dec 2026).
+func TestChannelListingDoesNotBlockChannelCreation(t *testing.T) {
+	// The listing succeeds and spends the bucket's last request for a minute.
+	f := &fakeDiscord{status: 200, header: limitedFor(60, "abc")}
+	q := newTestQueue(f)
+	listing := "/api/v10/guilds/427481605225840640/channels"
+	creating := "/api/v10/guilds/1445873467290288252/channels"
+	deadline := func() time.Time { return time.Now().Add(4 * time.Second) }
+
+	if rec := doQueuePath(q, GetOptimisticBucketPath(listing, "GET"), deadline()); rec.Code != 200 {
+		t.Fatalf("listing got %d", rec.Code)
+	}
+	f.header = http.Header{}
+	if rec := doQueuePath(q, GetOptimisticBucketPath(creating, "POST"), deadline()); rec.Code != 200 {
+		t.Fatalf("creating a channel got %d, want it sent", rec.Code)
+	}
+	if rec := doQueuePath(q, GetOptimisticBucketPath(listing, "GET"), deadline()); rec.Code != 429 {
+		t.Fatalf("a second listing got %d, want it still limited", rec.Code)
+	}
+}
