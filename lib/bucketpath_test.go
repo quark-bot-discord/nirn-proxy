@@ -34,6 +34,8 @@ func TestPaths(t *testing.T) {
 		{"/api/v9/invalid/203039963636301824/route/203039963636301824", "GET", "/invalid/203039963636301824/route/!"},
 		//Special case for /guilds/:id/channels
 		{"/api/v9/guilds/203039963636301824/channels", "GET", "/guilds/!/channels"},
+		{"/api/v9/guilds/203039963636301824/channels", "POST", "/guilds/203039963636301824/channels/!modify"},
+		{"/api/v9/guilds/203039963636301824/channels", "PATCH", "/guilds/203039963636301824/channels/!modify"},
 		// Wierd routes
 		{"/api/v9/guilds/templates/203039963636301824", "GET", "/guilds/templates/!"},
 		// Unversioned routes
@@ -53,5 +55,12 @@ func TestPaths(t *testing.T) {
 				t.Errorf("Expected %s but got %s", tt.want, bucket)
 			}
 		})
+	}
+}
+
+// Splitting the bucket by method leaves the metrics label as it was.
+func TestGuildChannelsMetricsPath(t *testing.T) {
+	if got := GetMetricsPath("/api/v9/guilds/203039963636301824/channels"); got != "/guilds/!/channels" {
+		t.Errorf("got %s", got)
 	}
 }

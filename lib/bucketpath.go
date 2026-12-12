@@ -105,9 +105,16 @@ func GetOptimisticBucketPath(url string, method string) string {
 		bucket.WriteString("/!")
 		currMajor = MajorInvites
 	case MajorGuilds:
-		// guilds/:guildId/channels share the same bucket for all guilds
 		if numParts == 3 && parts[2] == "channels" {
-			return "/" + MajorGuilds + "/!/channels"
+			// Listing channels shares one bucket for all guilds. No method is
+			// GetMetricsPath, whose label covers every method.
+			if method == "GET" || method == "" {
+				return "/" + MajorGuilds + "/!/channels"
+			}
+			// Creating and moving channels does not: in the listing bucket, one
+			// guild's listing held up every other guild's new ticket channels.
+			// !modify also keeps a route lock on one from covering the other.
+			return "/" + MajorGuilds + "/" + parts[1] + "/channels/!modify"
 		}
 		fallthrough
 	case MajorInteractions:
