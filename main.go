@@ -145,3 +145,4 @@ func main() {
 
 	logger.Info("Bye bye")
 }
+// CI timing probe: remove
