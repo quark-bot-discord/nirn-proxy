@@ -15,8 +15,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/development') }}
 
+# The budget step reads the run's jobs through the API and needs `actions: read`.
 permissions:
   contents: read
+  actions: read
 
 env:
   IMAGE: ghcr.io/quark-bot-discord/nirn-proxy
@@ -33,6 +35,22 @@ jobs:
 
       - name: Test
         run: go test ./...
+      # Standard: a CI run ends within 3 minutes of its first job starting (AGENTS.md
+      # "Standards"). Over budget fails the run: find where the time goes and fix it.
+      # Never raise the budget to pass.
+      - name: Time budget (3 min)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUDGET_SECONDS: "180"
+        run: |
+          node --input-type=module -e '
+          const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: n, GH_TOKEN: token, BUDGET_SECONDS: budget } = process.env;
+          const r = await fetch(`${api}/repos/${repo}/actions/runs/${id}/attempts/${n}/jobs?per_page=100`, { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } });
+          if (!r.ok) { console.log(`::warning::Time budget not checked: HTTP ${r.status}`); process.exit(0); }
+          const starts = (await r.json()).jobs.map((j) => Date.parse(j.started_at)).filter(Number.isFinite);
+          const s = Math.round((Date.now() - Math.min(...starts)) / 1000);
+          console.log(`This run: ${s} s since its first job started (budget ${budget} s).`);
+          if (s > Number(budget)) { console.log(`::error::CI took ${s} s, over the ${budget} s budget. Find where the time goes and fix it. Do not raise the budget.`); process.exit(1); }'
 
   build:
     needs: test
@@ -42,12 +60,10 @@ jobs:
     environment: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') && 'registry' || '' }}
     permissions:
       contents: read
+      actions: read
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -79,7 +95,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          # No cluster node is arm64: a second platform only ran under QEMU.
+          platforms: linux/amd64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -109,3 +126,20 @@ jobs:
         run: |
           git clone -q --depth 50 "https://x-access-token:${GH_TOKEN}@github.com/quark-bot-discord/quark-k8s" "$RUNNER_TEMP/quark-k8s"
           "$RUNNER_TEMP/quark-k8s/scripts/bump-digest.sh" "$IMAGES" "$DIGEST"
+
+      # Standard: a CI run ends within 3 minutes of its first job starting (AGENTS.md
+      # "Standards"). Over budget fails the run: find where the time goes and fix it.
+      # Never raise the budget to pass.
+      - name: Time budget (3 min)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUDGET_SECONDS: "180"
+        run: |
+          node --input-type=module -e '
+          const { GITHUB_API_URL: api, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: id, GITHUB_RUN_ATTEMPT: n, GH_TOKEN: token, BUDGET_SECONDS: budget } = process.env;
+          const r = await fetch(`${api}/repos/${repo}/actions/runs/${id}/attempts/${n}/jobs?per_page=100`, { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } });
+          if (!r.ok) { console.log(`::warning::Time budget not checked: HTTP ${r.status}`); process.exit(0); }
+          const starts = (await r.json()).jobs.map((j) => Date.parse(j.started_at)).filter(Number.isFinite);
+          const s = Math.round((Date.now() - Math.min(...starts)) / 1000);
+          console.log(`This run: ${s} s since its first job started (budget ${budget} s).`);
+          if (s > Number(budget)) { console.log(`::error::CI took ${s} s, over the ${budget} s budget. Find where the time goes and fix it. Do not raise the budget.`); process.exit(1); }'
