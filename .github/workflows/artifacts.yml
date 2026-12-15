@@ -12,7 +12,7 @@ permissions:
 jobs:
   releases-matrix:
     name: Release Go Binary
-    runs-on: ubuntu-latest
+    runs-on: quark-run
     strategy:
       matrix:
         goos: [linux, windows]

@@ -22,8 +22,19 @@ env:
   IMAGE: ghcr.io/quark-bot-discord/nirn-proxy
 
 jobs:
+  # Every job runs on our own runners (quark-run, quark-build): a GitHub-hosted
+  # one fails at once now that the org's Actions budget is spent.
+  no-hosted-runners:
+    runs-on: quark-run
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-runners.mjs
+
   test:
-    runs-on: ubuntu-latest
+    runs-on: quark-run
     steps:
       - uses: actions/checkout@v4
 
@@ -36,7 +47,7 @@ jobs:
 
   build:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: quark-build
     # Registry credentials are secrets of the `registry` environment, which
     # only main and development can use (quark-k8s digest/registry plan).
     environment: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') && 'registry' || '' }}
@@ -46,11 +57,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          # BuildKit in the cluster (quark-k8s ci/buildkit.yaml), reached with the
+          # client certificate the quark-build runner pod mounts.
+          driver: remote
+          endpoint: tcp://buildkitd.buildkit.svc.cluster.local:1234
+          driver-opts: |
+            cacert=/buildkit-certs/ca.pem
+            cert=/buildkit-certs/cert.pem
+            key=/buildkit-certs/key.pem
 
       # Pull requests build only. Their token cannot push anyway.
       - name: Log in to GHCR
@@ -79,12 +96,11 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          # No cluster node is arm64: a second platform only ran under QEMU.
+          platforms: linux/amd64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       # Pin the image just pushed in quark-k8s (scripts/bump-digest.sh); Argo CD
       # rolls it out. Only main and development, with the registry environment.
