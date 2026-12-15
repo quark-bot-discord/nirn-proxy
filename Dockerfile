@@ -1,5 +1,8 @@
 FROM golang:alpine as app-builder
 WORKDIR /go/src/app
+# The modules download in their own layer. It stays cached until go.mod or go.sum changes.
+COPY go.mod go.sum ./
+RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go install -ldflags '-extldflags "-static"' -tags timetzdata -buildvcs=false
 
