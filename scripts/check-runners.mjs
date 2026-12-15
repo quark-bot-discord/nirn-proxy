@@ -48,9 +48,37 @@ export function checkValue(raw) {
   return bad.length ? `label ${bad.join(", ")} is not one of our runners` : null;
 }
 
+/**
+ * Artifacts are stored by GitHub and count against the org's storage quota;
+ * when it is full every upload fails. Each actions/upload-artifact step must
+ * set `retention-days: 1` (they only pass data between jobs of one run).
+ */
+export function checkArtifacts(lines) {
+  const problems = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s*)(?:-\s+)?uses:\s*actions\/upload-artifact@/.exec(lines[i]);
+    if (!m) continue;
+    const stepIndent = lines[i].search(/\S/);
+    let days = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (!l.trim() || l.trim().startsWith("#")) continue;
+      const ind = l.search(/\S/);
+      if (ind < stepIndent || (ind === stepIndent && l.trim().startsWith("-"))) break;
+      const d = /^\s*retention-days:\s*['"]?(\d+)/.exec(l);
+      if (d) days = Number(d[1]);
+    }
+    if (days !== 1) {
+      problems.push({ line: i + 1, err: `upload-artifact needs retention-days: 1 (has ${days ?? "none"})` });
+    }
+  }
+  return problems;
+}
+
 export function checkFile(text) {
   const problems = [];
   const lines = text.split("\n");
+  problems.push(...checkArtifacts(lines));
   for (let i = 0; i < lines.length; i++) {
     const m = /^(\s*)runs-on:\s*(.*)$/.exec(lines[i]);
     if (!m) continue;
@@ -99,8 +127,8 @@ if (isMain) {
     }
   }
   if (count) {
-    console.error(`\n${count} job(s) can run on a GitHub-hosted runner. Use quark-run, quark-build or quark-deploy.`);
+    console.error(`\n${count} problem(s): every job must run on quark-run, quark-build or quark-deploy, and every upload-artifact step needs retention-days: 1.`);
     process.exit(1);
   }
-  console.log(`check-runners: ${files.length} workflow file(s), every job on quark-* runners.`);
+  console.log(`check-runners: ${files.length} workflow file(s), every job on quark-* runners, artifacts kept 1 day.`);
 }
