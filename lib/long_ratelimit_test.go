@@ -125,8 +125,6 @@ func TestShortLimitStillQueues(t *testing.T) {
 	}
 }
 
-// One guild's channel listing using up the shared listing bucket must not
-// hold up another guild's new channel (tickets failing on 12 Dec 2026).
 func TestChannelListingDoesNotBlockChannelCreation(t *testing.T) {
 	// The listing succeeds and spends the bucket's last request for a minute.
 	f := &fakeDiscord{status: 200, header: limitedFor(60, "abc")}
@@ -144,5 +142,71 @@ func TestChannelListingDoesNotBlockChannelCreation(t *testing.T) {
 	}
 	if rec := doQueuePath(q, GetOptimisticBucketPath(listing, "GET"), deadline()); rec.Code != 429 {
 		t.Fatalf("a second listing got %d, want it still limited", rec.Code)
+	}
+}
+
+func TestChannelListingLimitOfOneGuildDoesNotBlockAnother(t *testing.T) {
+	header := limitedFor(55, "a66d55b18e9649f0915c93ce4c0677af")
+	header.Set("x-ratelimit-scope", "user")
+	header.Set("x-ratelimit-limit", "10")
+	f := &fakeDiscord{status: 429, header: header}
+	q := newTestQueue(f)
+	limited := GetOptimisticBucketPath("/api/v10/guilds/203039963636301824/channels", "GET")
+	other := GetOptimisticBucketPath("/api/v10/guilds/203039963636301825/channels", "GET")
+	deadline := func() time.Time { return time.Now().Add(4 * time.Second) }
+
+	doQueuePath(q, limited, deadline())
+	f.status, f.header = 200, http.Header{}
+
+	if rec := doQueuePath(q, other, deadline()); rec.Code != 200 {
+		t.Fatalf("the other guild got %d %v, want it sent", rec.Code, rec.Header())
+	}
+	rec := doQueuePath(q, limited, deadline())
+	if rec.Code != 429 || rec.Header().Get(HeaderShedReason) != ShedReasonBucketRatelimited {
+		t.Fatalf("the limited guild got %d %v, want bucket_ratelimited 429", rec.Code, rec.Header())
+	}
+	if c := atomic.LoadInt64(&f.calls); c != 2 {
+		t.Fatalf("Discord called %d times, want 2", c)
+	}
+}
+
+func TestChannelListingRouteWideLimitBlocksEveryGuild(t *testing.T) {
+	f := &fakeDiscord{status: 429, header: limitedFor(3600, "")}
+	q := newTestQueue(f)
+	limited := GetOptimisticBucketPath("/api/v10/guilds/203039963636301824/channels", "GET")
+	other := GetOptimisticBucketPath("/api/v10/guilds/203039963636301825/channels", "GET")
+	creating := GetOptimisticBucketPath("/api/v10/guilds/203039963636301825/channels", "POST")
+	deadline := func() time.Time { return time.Now().Add(4 * time.Second) }
+
+	doQueuePath(q, limited, deadline())
+	f.status, f.header = 200, http.Header{}
+
+	rec := doQueuePath(q, other, deadline())
+	if rec.Code != 429 || rec.Header().Get(HeaderShedReason) != ShedReasonRouteRatelimited {
+		t.Fatalf("the other guild got %d %v, want route_ratelimited 429", rec.Code, rec.Header())
+	}
+	if rec := doQueuePath(q, creating, deadline()); rec.Code != 200 {
+		t.Fatalf("creating a channel got %d, want it sent", rec.Code)
+	}
+}
+
+func TestSweepDropsIdleChannelListingBuckets(t *testing.T) {
+	q := newTestQueue(&fakeDiscord{})
+	idle := GetOptimisticBucketPath("/api/v10/guilds/203039963636301824/channels", "GET")
+	used := GetOptimisticBucketPath("/api/v10/guilds/203039963636301825/channels", "GET")
+	for _, path := range []string{idle, used} {
+		if rec := doQueuePath(q, path, time.Now().Add(4*time.Second)); rec.Code != 200 {
+			t.Fatalf("%s got %d", path, rec.Code)
+		}
+	}
+	q.queues[HashCRC64(idle)].lastUsed = time.Now().Add(-11 * time.Minute)
+
+	q.sweep()
+
+	if _, ok := q.queues[HashCRC64(idle)]; ok {
+		t.Fatal("the idle guild's bucket was kept")
+	}
+	if _, ok := q.queues[HashCRC64(used)]; !ok {
+		t.Fatal("the used guild's bucket was dropped")
 	}
 }

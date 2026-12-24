@@ -33,7 +33,7 @@ func TestPaths(t *testing.T) {
 		{"/api/v9/invalid/203039963636301824", "GET", "/invalid/203039963636301824"},
 		{"/api/v9/invalid/203039963636301824/route/203039963636301824", "GET", "/invalid/203039963636301824/route/!"},
 		//Special case for /guilds/:id/channels
-		{"/api/v9/guilds/203039963636301824/channels", "GET", "/guilds/!/channels"},
+		{"/api/v9/guilds/203039963636301824/channels", "GET", "/guilds/203039963636301824/channels"},
 		{"/api/v9/guilds/203039963636301824/channels", "POST", "/guilds/203039963636301824/channels/!modify"},
 		{"/api/v9/guilds/203039963636301824/channels", "PATCH", "/guilds/203039963636301824/channels/!modify"},
 		// Wierd routes
